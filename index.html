@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#18372f">
+  <title>掐丝工坊 · 设计工作台</title>
+  <link rel="stylesheet" href="./css/style.css">
+  <script type="module" src="./js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">❖</span><div>掐丝工坊<small>ENAMEL STUDIO</small></div></div>
+    <nav aria-label="工程操作">
+      <button id="new">新建工程</button>
+      <button id="open">打开工程</button>
+      <button id="save" class="primary">保存工程</button>
+      <button id="operation-settings" aria-haspopup="dialog">设置</button>
+    </nav>
+  </header>
+  <main>
+    <section class="project-header">
+      <div>
+        <label class="overline" for="project-name">当前工程</label>
+        <input id="project-name" maxlength="80" value="未命名掐丝" autocomplete="off">
+        <p class="project-status" id="save-state"></p>
+      </div>
+      <button id="export" class="primary" disabled>导出 3MF <span aria-hidden="true">↓</span></button>
+    </section>
+    <div class="workbench">
+      <section class="workspace" aria-label="图稿工作区">
+        <div class="workspace-head">
+          <div class="tabs" aria-label="视图">
+            <button id="view-art" aria-pressed="true">线稿编辑</button>
+            <button id="view-model" aria-pressed="false" disabled>3D 预览</button>
+          </div>
+          <div class="view-status">
+            <span id="dimensions" class="muted"></span>
+            <button id="reimport" hidden>重新导入线稿</button>
+            <button id="reset-zoom" hidden title="恢复到 100% 并居中">重置缩放 <span id="zoom-level">100%</span></button>
+          </div>
+        </div>
+        <div class="stage">
+          <div id="empty" class="empty">
+            <div class="empty-mark" aria-hidden="true">✦</div>
+            <h1>从一张线稿开始</h1>
+            <p>导入 PNG、JPG 或 WebP。深色笔画会变成掐丝墙。</p>
+            <button id="upload-empty" class="primary">导入线稿</button>
+            <button id="demo" class="demo">载入花瓣示例</button>
+          </div>
+          <canvas id="art" aria-label="线稿编辑画布" hidden></canvas>
+          <span id="brush-outline" aria-hidden="true" hidden></span>
+          <canvas id="model" aria-label="可拖动旋转的模型预览" hidden></canvas>
+        </div>
+        <div id="editor-tools" class="editor-tools" hidden>
+          <div class="tools" aria-label="编辑工具">
+            <button data-tool="inspect" aria-pressed="true">检查区域</button>
+            <button data-tool="draw" aria-pressed="false">补线</button>
+            <button data-tool="erase" aria-pressed="false">擦线</button>
+            <button data-tool="rectangle" aria-pressed="false">矩形</button>
+            <button data-tool="circle" aria-pressed="false">圆</button>
+            <button data-tool="text" aria-pressed="false">文字</button>
+            <button data-tool="paint" aria-pressed="false">填色</button>
+            <button data-tool="hole" aria-pressed="false">通孔</button>
+          </div>
+          <label id="brush-control" hidden>笔刷 <input id="brush" type="range" min="1" max="24" value="5" aria-label="笔刷宽度"> <output id="brush-value" for="brush">5 px</output></label>
+          <label id="color-control" hidden>颜色 <input id="color" type="color" value="#e79272"></label>
+          <div id="text-controls" hidden>
+            <label>文字 <input id="drawing-text" type="text" maxlength="64" placeholder="输入要绘制的文字"></label>
+            <label>字号 <input id="drawing-text-size" type="number" min="8" max="160" step="1" value="28"> px</label>
+          </div>
+          <button id="undo" title="撤销（Ctrl+Z）" aria-keyshortcuts="Control+Z Meta+Z" disabled>撤销</button>
+        </div>
+        <p id="message" class="message" role="status"></p>
+      </section>
+      <aside class="settings" aria-label="工程参数">
+        <div class="settings-head"><h2 id="settings-title">线稿参数</h2></div>
+        <section id="art-settings">
+          <div class="source-row"><span id="source-name">尚未导入</span><button id="upload">导入</button></div>
+          <dl class="image-resolution" id="image-resolution" hidden>
+            <dt>原图分辨率</dt><dd id="original-resolution"></dd>
+            <dt>处理分辨率</dt><dd id="working-resolution"></dd>
+          </dl>
+          <label class="field" for="processing-resolution">处理档位
+            <select id="processing-resolution" data-setting="processingResolution">
+              <option value="0">标准（最长边最多 420 px）</option>
+              <option value="640">640 px</option>
+              <option value="1024">1024 px</option>
+              <option value="2048" selected>2048 px</option>
+            </select>
+          </label>
+          <label class="range-label" for="threshold">深色阈值 <output id="threshold-value">150</output></label>
+          <input id="threshold" type="range" min="0" max="255" step="1" value="150" data-setting="threshold">
+          <label class="range-label" for="smoothing">线稿平滑 <output id="smoothing-value" for="smoothing">关闭</output></label>
+          <input id="smoothing" type="range" min="0" max="4" step="1" value="0" data-setting="smoothing">
+          <label class="check"><input id="invert" type="checkbox" data-setting="invert"> 反转黑白</label>
+        </section>
+        <section id="model-settings" hidden>
+          <label class="field" for="model-mode">建模模式
+            <select id="model-mode" data-setting="modelMode">
+              <option value="raster">栅格挤出</option>
+              <option value="vector">矢量轮廓</option>
+            </select>
+          </label>
+          <label class="field" for="base-shape">底板轮廓
+            <select id="base-shape" data-setting="baseShape">
+              <option value="outline">贴合外轮廓</option>
+              <option value="rectangle" selected>矩形底板</option>
+              <option value="circle">圆形底板</option>
+              <option value="octagon">八角形底板</option>
+              <option value="none">无底板（只导出掐丝）</option>
+            </select>
+          </label>
+          <label id="outline-expansion-control" class="field" for="outline-expansion" hidden>外扩距离 <span><input id="outline-expansion" type="number" min="0" max="30" step="0.1" value="1" data-setting="outlineExpansion"> mm</span></label>
+          <label id="edge-wire-control" class="check"><input id="edge-wire" type="checkbox" data-setting="edgeWire"> 底板边缘掐丝</label>
+          <label id="edge-inset-control" class="field" for="edge-inset" hidden>边缘掐丝边距 <span><input id="edge-inset" type="number" min="0" max="30" step="0.1" value="0" data-setting="edgeInset"> mm</span></label>
+          <label id="artwork-clearance-control" class="field" for="artwork-clearance">图案离底板边缘距离 <span><input id="artwork-clearance" type="number" min="0" max="30" step="0.1" value="0" data-setting="artworkClearance"> mm</span></label>
+          <label class="field" for="size">图稿最长边 <span><input id="size" type="number" min="10" max="300" step="0.1" value="60" data-setting="size"> mm</span></label>
+          <label class="field" for="base">底板厚度 <span><input id="base" type="number" min="0" max="20" step="0.1" value="1.6" data-setting="base"> mm</span></label>
+          <label class="field" for="height">掐丝墙高 <span><input id="height" type="number" min="0.1" max="20" step="0.1" value="1.2" data-setting="height"> mm</span></label>
+          <label class="field" for="wire-width">掐丝宽度 <span><input id="wire-width" type="number" min="0" max="5" step="0.05" value="0" data-setting="wireWidth" aria-describedby="wire-width-hint"> mm</span></label>
+          <p id="wire-width-hint" class="muted">0 保留原线宽。设定宽度会按图稿像素精度取样。</p>
+          <label class="field" for="model-smoothing">模型轮廓平滑 <span><input id="model-smoothing" type="number" min="0" max="100" step="5" value="60" data-setting="modelSmoothing" aria-describedby="model-smoothing-hint"> %</span></label>
+          <p id="model-smoothing-hint" class="muted">减轻掐丝墙和贴合底板的像素台阶。0% 保留栅格轮廓。</p>
+        </section>
+      </aside>
+    </div>
+  </main>
+  <dialog id="operation-dialog" aria-labelledby="operation-title">
+    <form method="dialog">
+      <h2 id="operation-title">设置</h2>
+      <fieldset>
+        <legend>操作</legend>
+        <p>应用于线稿编辑和 3D 预览。</p>
+        <label class="check"><input type="checkbox" name="wheelEnabled"> 启用滚轮缩放</label>
+        <label class="field">缩放方向
+          <select name="wheelDirection">
+            <option value="forward">向前滚放大</option>
+            <option value="reverse">向后滚放大</option>
+          </select>
+        </label>
+        <label class="range-label" for="wheel-sensitivity">缩放灵敏度 <output name="wheelSensitivityValue" for="wheel-sensitivity"></output></label>
+        <input id="wheel-sensitivity" type="range" name="wheelSensitivity" min="50" max="200" step="10">
+      </fieldset>
+      <fieldset>
+        <legend>3D 预览</legend>
+        <label class="field">网格板宽度 <span><input type="number" name="gridWidth" min="10" max="1000" step="1" required> mm</span></label>
+        <label class="field">网格板长度 <span><input type="number" name="gridLength" min="10" max="1000" step="1" required> mm</span></label>
+        <p>网格间距固定为 10 mm。</p>
+      </fieldset>
+      <div class="dialog-actions">
+        <button type="button" data-reset-settings>恢复默认</button>
+        <button class="primary">完成</button>
+      </div>
+    </form>
+  </dialog>
+  <input id="image-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+  <input id="project-file" type="file" accept=".cloisonne" hidden>
+</body>
+</html>
