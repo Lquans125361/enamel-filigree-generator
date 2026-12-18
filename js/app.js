@@ -1,7 +1,10 @@
-import { baseShapes, defaults, imageTypes, limits, maxImageBytes, modelModes, newProject, packProject, resolutionTiers, unpackProject } from './archive.js';
+import { decodeSource, prepareImage, readImageFile } from './image-processing.js';
+import { exportBatch } from './batch-export.js';
+import { baseShapes, defaults, limits, modelModes, newProject, packProject, resolutionTiers, unpackProject } from './archive.js';
 import { applyStroke, findRegions, isShapeTool, make3mf, makeModel, pointIndex, smoothLineMask, thresholdImage } from './artwork.js';
 import { createModelPreview } from './model-preview.js';
 import { operationSettings, wheelZoom, zoomAtPointer } from './viewport-controls.js';
+import { defaultRecipes, readRecipes, writeRecipes, sameSettings } from './recipes.js';
 
 const el = id => document.getElementById(id);
 const art = el('art');
@@ -17,6 +20,15 @@ const settingsInputs = [...document.querySelectorAll('[data-setting]')];
 const tools = [...document.querySelectorAll('[data-tool]')];
 const defaultName = newProject().name;
 let project = newProject();
+let recipes = defaultRecipes();
+let recipeNotice = '';
+try {
+  recipes = readRecipes(localStorage);
+} catch (error) {
+  recipeNotice = `无法读取本地配方，已使用默认参数。${error.message}`;
+}
+project.settings = { ...recipes.items.find(item => item.id === recipes.selectedId).settings };
+let projectParameters = false;
 let image = null;
 let sourceImage = null;
 let revision = 0;
@@ -69,7 +81,105 @@ function updateSettingsUI() {
     else input.value = value;
   }
   updateLineOutputs();
+  updateRecipeUI();
 }
+
+function currentRecipe() {
+  return recipes.items.find(item => item.id === recipes.selectedId);
+}
+
+function updateRecipeUI() {
+  el('recipe-select').replaceChildren(...recipes.items.map(item => new Option(item.name, item.id)));
+  el('recipe-select').value = recipes.selectedId;
+  const modified = !sameSettings(project.settings, currentRecipe().settings);
+  el('recipe-update').disabled = !modified;
+  el('recipe-delete').disabled = recipes.items.length === 1;
+  el('recipe-status').textContent = projectParameters
+    ? '当前使用工程参数；可另存为配方或更新所选配方。'
+    : modified ? '参数已修改，尚未更新到配方。' : '已加载配方；下次打开自动恢复。';
+}
+
+// 先写入本地存储，成功后才更新界面，避免保存失败却显示已保存
+function saveRecipes(next) {
+  try {
+    writeRecipes(localStorage, next);
+    recipes = next;
+    return true;
+  } catch (error) {
+    message(`无法保存配方。${error.message}`, true);
+    return false;
+  }
+}
+
+function updateRecipe() {
+  const next = { ...recipes, items: recipes.items.map(item => item.id === recipes.selectedId
+    ? { ...item, settings: { ...project.settings } } : item) };
+  if (!saveRecipes(next)) return false;
+  projectParameters = false;
+  updateRecipeUI();
+  message('已更新配方。');
+  return true;
+}
+
+function applyRecipe() {
+  loadToken++;
+  project.settings = { ...currentRecipe().settings };
+  projectParameters = false;
+  stroke = null;
+  shapeBeforeDrag = null;
+  undo = [];
+  updateImageResolution();
+  updateSettingsUI();
+  changed();
+  rebuild();
+  if (image) showRegions();
+}
+
+el('recipe-update').addEventListener('click', updateRecipe);
+el('recipe-save-as').addEventListener('click', () => {
+  el('recipe-name').value = '';
+  el('recipe-name-error').textContent = '';
+  el('recipe-dialog').showModal();
+  el('recipe-name').focus();
+});
+el('recipe-cancel').addEventListener('click', () => el('recipe-dialog').close());
+el('recipe-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const trimmed = el('recipe-name').value.trim();
+  if (!trimmed || trimmed.length > 80) {
+    el('recipe-name-error').textContent = '配方名称不能为空，且最多 80 个字。';
+    return;
+  }
+  if (recipes.items.some(item => item.name === trimmed)) {
+    el('recipe-name-error').textContent = '已有同名配方，请使用其他名称。';
+    return;
+  }
+  const item = { id: crypto.randomUUID(), name: trimmed, settings: { ...project.settings } };
+  if (!saveRecipes({ selectedId: item.id, items: [...recipes.items, item] })) return;
+  projectParameters = false;
+  updateRecipeUI();
+  el('recipe-dialog').close();
+  message(`已保存配方「${trimmed}」。`);
+});
+el('recipe-select').addEventListener('change', event => {
+  const selectedId = event.target.value;
+  el('recipe-select').value = recipes.selectedId;
+  if (!sameSettings(project.settings, currentRecipe().settings)) {
+    if (confirm('当前参数尚未保存到所选配方。是否先更新该配方？')) {
+      if (!updateRecipe()) return;
+    } else if (!confirm('放弃当前参数调整并切换配方？')) return;
+  }
+  if (!saveRecipes({ ...recipes, selectedId })) return;
+  applyRecipe();
+  message(`已加载配方「${currentRecipe().name}」。`);
+});
+el('recipe-delete').addEventListener('click', () => {
+  if (recipes.items.length === 1 || !confirm(`删除配方「${currentRecipe().name}」并加载第一份可用配方？当前参数调整将被放弃。`)) return;
+  const items = recipes.items.filter(item => item.id !== recipes.selectedId);
+  if (!saveRecipes({ selectedId: items[0].id, items })) return;
+  applyRecipe();
+  message('已删除配方并加载可用配方。');
+});
 
 function updateLineOutputs() {
   el('threshold-value').value = project.settings.threshold;
@@ -235,24 +345,6 @@ function replaceProject(next, nextImage, saved) {
   rebuild();
 }
 
-async function decodeSource(source) {
-  const bitmap = await createImageBitmap(new Blob([source.bytes], { type: source.type }));
-  try {
-    const ratio = Math.min(1, resolutionTiers.at(-1) / Math.max(bitmap.width, bitmap.height));
-    const width = Math.max(1, Math.round(bitmap.width * ratio));
-    const height = Math.max(1, Math.round(bitmap.height * ratio));
-    const buffer = document.createElement('canvas');
-    buffer.width = width;
-    buffer.height = height;
-    const context = buffer.getContext('2d');
-    context.imageSmoothingQuality = 'high';
-    context.drawImage(bitmap, 0, 0, width, height);
-    return { width: bitmap.width, height: bitmap.height, buffer };
-  } finally {
-    bitmap.close();
-  }
-}
-
 function updateImageResolution() {
   if (!sourceImage) {
     image = null;
@@ -261,20 +353,8 @@ function updateImageResolution() {
   const { width, height, buffer } = sourceImage;
   const longest = Math.max(width, height);
   const baseline = Math.min(420, longest);
-  const target = project.settings.processingResolution || baseline;
-  const pixelWidth = Math.max(1, Math.round(width * target / longest));
-  const pixelHeight = Math.max(1, Math.round(height * target / longest));
-  art.width = pixelWidth;
-  art.height = pixelHeight;
+  image = prepareImage(sourceImage, project.settings.processingResolution, art);
   art.style.width = `${Math.max(1, Math.round(width * baseline / longest))}px`;
-  canvas.imageSmoothingQuality = 'high';
-  canvas.drawImage(buffer, 0, 0, pixelWidth, pixelHeight);
-  image = {
-    width: pixelWidth,
-    height: pixelHeight,
-    brushScale: target / baseline,
-    rgba: canvas.getImageData(0, 0, pixelWidth, pixelHeight).data,
-  };
 }
 
 function applyEditorStroke(entry) {
@@ -352,7 +432,8 @@ function filename() {
 el('new').addEventListener('click', () => {
   if (!allowReplace()) return;
   loadToken++;
-  replaceProject(newProject(), null, true);
+  projectParameters = false;
+  replaceProject({ ...newProject(), settings: { ...currentRecipe().settings } }, null, true);
   message('已新建工程。');
 });
 el('open').addEventListener('click', () => { if (allowReplace()) el('project-file').click(); });
@@ -374,7 +455,7 @@ window.addEventListener('keydown', event => {
   }
   if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
       event.key.toLowerCase() === 'z' && view === 'art' && image && !stroke &&
-      !el('operation-dialog').open && !event.target.closest?.('input, textarea, select, [contenteditable]') &&
+      !el('operation-dialog').open && !el('recipe-dialog').open && !el('batch-dialog').open && !event.target.closest?.('input, textarea, select, [contenteditable]') &&
       undo.length) {
     event.preventDefault();
     el('undo').click();
@@ -391,6 +472,7 @@ el('project-file').addEventListener('change', async event => {
     const next = unpackProject(new Uint8Array(await file.arrayBuffer()));
     const nextImage = next.source ? await decodeSource(next.source) : null;
     if (token !== loadToken || initialRevision !== revision) return;
+    projectParameters = true;
     replaceProject(next, nextImage, true);
     message(`已打开 ${file.name}。`);
   } catch (error) {
@@ -405,13 +487,7 @@ el('image-file').addEventListener('change', event => {
   const [file] = event.target.files;
   event.target.value = '';
   if (!file) return;
-  importSource(async () => {
-    const extensions = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
-    const type = imageTypes.includes(file.type) ? file.type : extensions[file.name.split('.').pop().toLowerCase()];
-    if (!imageTypes.includes(type)) throw new Error('请选择 PNG、JPG 或 WebP 图片。');
-    if (file.size > maxImageBytes) throw new Error('图片最大为 20 MB。');
-    return { name: file.name, type, bytes: new Uint8Array(await file.arrayBuffer()) };
-  });
+  importSource(() => readImageFile(file));
 });
 
 el('demo').addEventListener('click', () => {
@@ -466,6 +542,7 @@ for (const input of settingsInputs) {
     if (project.settings[key] === next) return;
     project.settings[key] = next;
     updateLineOutputs();
+    updateRecipeUI();
     changed();
     if (key === 'processingResolution') updateImageResolution();
     if (key === 'threshold' || key === 'invert' || key === 'smoothing' || key === 'processingResolution') {
@@ -716,7 +793,7 @@ modelCanvas.addEventListener('wheel', event => {
   const settings = readOperationSettings();
   if (!settings.wheelEnabled || event.ctrlKey || event.metaKey || !event.deltaY || !preview) return;
   event.preventDefault();
-  modelZoom = wheelZoom(modelZoom, event, settings, 10);
+  modelZoom = wheelZoom(modelZoom, event, settings, 50);
   preview.setZoom(modelZoom);
   updateZoomLabel();
 }, { passive: false });
@@ -742,6 +819,91 @@ el('export').addEventListener('click', () => {
   }
 });
 
+let batchFiles = [];
+let batchRunning = false;
+let batchCancelled = false;
+let batchArchive = null;
+
+function setBatchRunning(running) {
+  batchRunning = running;
+  el('batch-choose').disabled = running;
+  el('batch-start').disabled = running || !batchFiles.length;
+  el('batch-close').disabled = running;
+  el('batch-cancel').hidden = !running;
+}
+
+el('batch-open').addEventListener('click', () => {
+  el('batch-recipe').textContent = `所选配方：${currentRecipe().name}。` +
+    (projectParameters ? '当前使用工程参数。' : sameSettings(project.settings, currentRecipe().settings)
+      ? '当前参数与配方一致。' : '包含尚未保存到配方的参数调整。');
+  el('batch-dialog').showModal();
+});
+el('batch-choose').addEventListener('click', () => el('batch-files').click());
+el('batch-files').addEventListener('change', event => {
+  if (!event.target.files.length) return;
+  batchFiles = [...event.target.files];
+  event.target.value = '';
+  batchArchive = null;
+  el('batch-download').hidden = true;
+  el('batch-list').replaceChildren(...batchFiles.map(file => {
+    const item = document.createElement('li');
+    item.textContent = `${file.name} · 等待处理`;
+    return item;
+  }));
+  el('batch-progress').max = batchFiles.length;
+  el('batch-progress').value = 0;
+  el('batch-status').textContent = `已选择 ${batchFiles.length} 张图片。`;
+  setBatchRunning(false);
+});
+el('batch-close').addEventListener('click', () => el('batch-dialog').close());
+el('batch-dialog').addEventListener('cancel', event => {
+  if (batchRunning) {
+    event.preventDefault();
+    el('batch-cancel').click();
+  }
+});
+el('batch-cancel').addEventListener('click', () => {
+  batchCancelled = true;
+  el('batch-cancel').disabled = true;
+  el('batch-status').textContent = '正在取消，将保留已生成的文件。';
+});
+el('batch-download').addEventListener('click', () => {
+  if (batchArchive) download(batchArchive, '掐丝批量导出.zip');
+});
+el('batch-start').addEventListener('click', async () => {
+  if (batchRunning || !batchFiles.length) return;
+  batchCancelled = false;
+  batchArchive = null;
+  el('batch-cancel').disabled = false;
+  el('batch-download').hidden = true;
+  el('batch-progress').value = 0;
+  for (const [index, item] of [...el('batch-list').children].entries()) item.textContent = `${batchFiles[index].name} · 等待处理`;
+  setBatchRunning(true);
+  try {
+    const result = await exportBatch(batchFiles, project.settings, progress => {
+      el('batch-progress').value = progress.index;
+      if (progress.status === 'processing') {
+        el('batch-status').textContent = `正在处理 ${progress.index + 1}/${progress.total}：${progress.name}`;
+      } else {
+        el('batch-list').children[progress.index - 1].textContent = progress.error
+          ? `${progress.name} · 失败：${progress.error}` : `${progress.name} → ${progress.output}`;
+      }
+    }, () => batchCancelled);
+    batchArchive = result.archive;
+    el('batch-download').hidden = !batchArchive;
+    el('batch-status').textContent = `${result.cancelled ? '已取消' : '处理完成'}：成功 ${result.success}，失败 ${result.results.length - result.success}，未处理 ${batchFiles.length - result.results.length}。`;
+    if (batchArchive) {
+      download(batchArchive, '掐丝批量导出.zip');
+      el('batch-status').textContent += '已发起 ZIP 下载，也可点击「下载 ZIP」再次下载。';
+    }
+  } catch (error) {
+    el('batch-status').textContent = `批量导出失败：${error.message}`;
+  } finally {
+    setBatchRunning(false);
+  }
+});
+
 updateSettingsUI();
 updateSaveState();
 updateView();
+if (recipeNotice) message(recipeNotice, true);

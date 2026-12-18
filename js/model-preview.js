@@ -80,10 +80,10 @@ export function createModelPreview(canvas) {
   let drag;
 
   function draw() {
-    if (!model || canvas.hidden || canvas.clientWidth === 0) return;
+    if (!model || canvas.hidden || canvas.clientWidth === 0 || canvas.clientHeight === 0) return;
     const ratio = Math.min(2, window.devicePixelRatio || 1);
     const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
-    const height = Math.round(width * 0.69);
+    const height = Math.max(1, Math.round(canvas.clientHeight * ratio));
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;

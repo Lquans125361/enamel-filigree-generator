@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 const files = new Map([
   ['/', ['index.html', 'text/html']],
   ['/css/style.css', ['css/style.css', 'text/css']],
-  ...['js/app', 'js/artwork', 'js/archive', 'js/model-preview', 'js/viewport-controls', 'js/vector-mesh', 'vendor/earcut'].map(
+  ...['js/app', 'js/artwork', 'js/archive', 'js/recipes', 'js/image-processing', 'js/batch-export', 'js/model-preview', 'js/viewport-controls', 'js/vector-mesh', 'vendor/earcut'].map(
     name => [`/${name}.js`, [`${name}.js`, 'text/javascript']],
   ),
 ]);
